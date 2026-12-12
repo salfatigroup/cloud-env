@@ -1,6 +1,6 @@
 # cloud-env
 
-Turns a Claude Code cloud session into a harness of harnesses: Claude can hand work to Codex, Antigravity (Gemini) and Grok Build, each authenticated by its own API key.
+Turns a Claude Code cloud session into a harness of harnesses: Claude can hand work to Codex, Antigravity (Gemini) and Grok Build, each authenticated by its own API key, and the `peer-agents` skill tells it when and how. Grok rewrites the language of prose and copy Claude wrote in full, and never decides what we say.
 
 | Harness | Binary | Installed from | Key env var | Updates |
 |---|---|---|---|---|
@@ -8,16 +8,20 @@ Turns a Claude Code cloud session into a harness of harnesses: Claude can hand w
 | Google Antigravity CLI | `agy` | `antigravity.google/cli/install.sh` | `GEMINI_API_KEY` | itself, on use |
 | xAI Grok Build (formerly Cursor) | `grok` | `x.ai/cli/unified/install.sh` | `XAI_API_KEY` | `grok update`, on each setup run |
 
-Setup installs the binaries and writes config only. `~/.codex/config.toml` reads `OPENAI_API_KEY`, agy is set to the Gemini API key, and a block in `~/.claude/CLAUDE.md` tells Claude to call each peer through `cloud-env run <peer>`, which strips every other vendor's key from that peer's environment. No key is read or written to disk, because the setup script runs before Claude sets the environment's variables.
+Setup installs the binaries and writes config only. `~/.codex/config.toml` reads `OPENAI_API_KEY`, agy is set to the Gemini API key, the `peer-agents` skill goes to `~/.claude/skills/peer-agents`, and a short block in `~/.claude/CLAUDE.md` points Claude at it. Claude calls each peer through `cloud-env run <peer>`, which strips every other vendor's key from that peer's environment. No key is read or written to disk, because the setup script runs before Claude sets the environment's variables.
+
+## The peer-agents skill
+
+`skills/peer-agents/` holds when to call which peer, the brief to give it, how to start, continue, fork and export each harness's sessions (`references/harnesses.md`), and the camera-ready flow: Claude writes the full text, math, tables and captions included, Grok rewrites the prose, and `scripts/fidelity-check` fails the draft if, in any paragraph, a number or its order, a citation, reference, link, qualifier, negation, hedge or block changed, or hype or em-dashes crept in. Claude's side-by-side read covers what no pattern sees. The skills hub links this folder into `~/.claude/skills`, so the same skill runs on a laptop.
 
 ## Set up a Claude cloud environment
 
 In the environment's settings (claude.ai/code, environment menu, edit):
 
-1. **Setup script**, pinned to a commit:
+1. **Setup script**, pinned to a commit, so the script and the skill come from the same snapshot:
 
    ```bash
-   { curl -fsSL https://raw.githubusercontent.com/salfatigroup/cloud-env/<commit-sha>/setup.sh -o /usr/local/bin/cloud-env && chmod +x /usr/local/bin/cloud-env && cloud-env install; } || echo "cloud-env: bootstrap failed, peer agents unavailable"
+   { rm -rf /opt/cloud-env && mkdir -p /opt/cloud-env && curl -fsSL https://codeload.github.com/salfatigroup/cloud-env/tar.gz/<commit-sha> | tar -xz --strip-components=1 -C /opt/cloud-env && /opt/cloud-env/setup.sh install; } || echo "cloud-env: bootstrap failed, peer agents unavailable"
    ```
 
    The `||` keeps a GitHub outage from blocking the session; `cloud-env check` then shows what is missing.
@@ -32,7 +36,7 @@ In the environment's settings (claude.ai/code, environment menu, edit):
    *.x.ai
    ```
 
-   `raw.githubusercontent.com`, `registry.npmjs.org` and `*.googleapis.com` are on the default list already.
+   `codeload.github.com`, `registry.npmjs.org` and `*.googleapis.com` are on the default list already (code.claude.com/docs/en/cloud-environments, checked 2026-12-12).
 
 3. **Environment variables**:
 
@@ -52,7 +56,11 @@ Pinning the commit fixes this script, not what it installs: as root, on every se
 
 ## Add a harness
 
-Add one row to `HARNESSES` in `setup.sh`: name, binary, label, installer (`npm` or `script`), package or installer URL, update command (`-` when it updates itself), key env var, hosts to allow, and the headless call. The CLAUDE.md table, `cloud-env run`, `check` and `hosts` all read that row. If the CLI needs a config file to read its key, add a `configure_<name>` function, and add a probe proving it sends its key to `test/journeys.sh` J3.
+Add one row to `HARNESSES` in `setup.sh`: name, binary, installer (`npm` or `script`), package or installer URL, update command (`-` when it updates itself), key env var, and hosts to allow. `cloud-env run`, `check` and `hosts` read that row. If the CLI needs a config file to read its key, add a `configure_<name>` function. Then add its commands to `skills/peer-agents/references/harnesses.md`, a probe proving it sends its key to J3 in `test/journeys.sh`, and its commands to J5.
+
+## Measure the skill
+
+From the skills hub, with the `claude` CLI signed in: `mise run skills:eval peer-agents -- --load on-demand`. Three cases in `skills/peer-agents/evals/` check that Claude routes camera-ready text to Grok with the substance locked, asks Codex for a read-only second opinion and checks it, and resumes and exports a Grok session.
 
 ## Test
 
@@ -61,4 +69,4 @@ mise run lint
 mise run test
 ```
 
-`mise run test` runs five journeys in Ubuntu 24.04 on x86_64 under Docker, behind a proxy that allows only the default hosts and `cloud-env hosts`: a cold setup with no keys, a warm re-run that must change no file, a session in which each harness must send its own key and no other (with no key written to disk), a missing key, and a blocked host. CI runs both daily, because the vendors change their installers without notice.
+`mise run test` runs `fidelity-check`'s 23 cases, then six journeys in Ubuntu 24.04 on x86_64 under Docker, behind a proxy that allows only the default hosts and `cloud-env hosts`: a cold setup with no keys, a warm re-run that must change no file, a session in which each harness must send its own key and no other (with no key written to disk), a missing key, every command the skill names still existing in the installed CLIs, and a blocked host. CI runs both daily, because the vendors change their installers without notice.

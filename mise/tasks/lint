@@ -2,4 +2,5 @@
 #MISE description="Shellcheck the setup script and the journey tests"
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-shellcheck setup.sh test/*.sh mise/tasks/*
+shellcheck setup.sh test/*.sh mise/tasks/* skills/peer-agents/evals/*/scaffold.sh
+python3 -m py_compile skills/peer-agents/scripts/fidelity-check

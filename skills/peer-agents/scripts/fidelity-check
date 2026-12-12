@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# Plain python3 with the standard library only, not uv: cloud images may lack uv.
+"""Check that a camera-ready draft says exactly what its source says.
+
+    fidelity-check SOURCE DRAFT
+
+SOURCE is the full draft you wrote: every point, the math, the tables, the
+figures and their captions. DRAFT is the same text after a language pass.
+Both may be LaTeX or Markdown. Paragraph by paragraph, in order, it compares
+what a language pass must never change: numbers and their order, citations,
+cross-references, links, qualifiers and negations, hedges, and every math,
+table, figure and code block, which must come back character for character.
+It fails on added hype or em-dashes and warns when a paragraph loses a sentence
+or a quarter of its words. Exit 1 on any failure, 0 otherwise.
+
+It catches the changes a pattern can see. A claim reworded without changing
+any of these is yours to catch, reading the two side by side.
+"""
+import re
+import sys
+from collections import Counter
+
+BLOCK_ENVS = ("equation", "align", "gather", "multline", "eqnarray", "displaymath", "math", "table",
+              "figure", "tabular", "algorithm", "algorithmic", "lstlisting", "verbatim", "minted", "wrapfigure")
+BLOCK = re.compile(
+    r"\\begin\{(" + "|".join(BLOCK_ENVS) + r")\*?\}.*?\\end\{\1\*?\}"  # environments
+    r"|\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)"                           # display and \( \) math
+    r"|(?<![\\$])\$(?!\$)[^$\n]+?(?<!\\)\$"                            # inline $math$
+    r"|```.*?```",                                                     # fenced code
+    re.DOTALL)
+COMMENT = re.compile(r"(?<!\\)%.*$", re.MULTILINE)
+CITE = re.compile(r"\\(?:cite|citep|citet|citealp|citeauthor|citeyear|parencite|textcite|autocite)\*?(?:\[[^\]]*\])*\{([^}]*)\}")
+PANDOC_CITE = re.compile(r"(?<![\w@])@([A-Za-z][\w:-]*\w)")
+REF = re.compile(r"\\(?:ref|eqref|autoref|cref|Cref|pageref|label)\*?\{([^}]*)\}")
+URL = re.compile(r"https?://[^\s)}\]>\"']+")
+# Commands whose arguments are names or layout, not text.
+NON_TEXT = re.compile(
+    r"\\(?:cite\w*|parencite|textcite|autocite|ref|eqref|autoref|cref|Cref|pageref|label|begin|end|usepackage|"
+    r"documentclass|includegraphics|input|include|vspace|hspace|vskip|hskip|setlength|addtolength|resizebox|"
+    r"scalebox|url|href|bibliography|bibliographystyle)\*?(?:\[[^\]]*\])*(?:\{[^}]*\})*")
+# "Table 1" and \ref{tab:main} are the same pointer, so neither is a number.
+POINTER = re.compile(r"\b(?:Table|Tab\.|Figure|Fig\.|Section|Sec\.|Appendix|App\.|Equation|Eq\.|Algorithm|Alg\.|"
+                     r"Theorem|Lemma|Proposition|Corollary|Definition|Line|Step|Chapter)~?\s*[A-Z]?\d+(?:\.\d+)*")
+NUMBER = re.compile(r"(?<![\w.])[-+−]?\d[\d,]*(?:\.\d+)?(?:\s?(?:%|x|k)(?![\w]))?")
+NUMBER_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"]
+NUMBER_WORD = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")\b", re.IGNORECASE)
+QUALIFIERS = ["not", "no", "never", "none", "nor", "without", "cannot", "only", "all", "every", "each", "most",
+              "some", "few", "fewer", "less", "more", "least", "at least", "at most", "up to", "under", "over",
+              "below", "above", "except", "unless", "however", "nearly", "almost", "approximately", "about",
+              "roughly", "exactly", "always", "sometimes", "often", "rarely", "any", "both", "either", "neither"]
+HEDGES = ["may", "might", "could", "possibly", "potentially", "arguably", "we believe", "it seems", "likely",
+          "unlikely", "somewhat", "relatively", "suggest", "suggests", "appear", "appears", "perhaps"]
+HYPE = ["significantly", "dramatically", "drastically", "remarkably", "unprecedented", "groundbreaking",
+        "revolutionary", "state-of-the-art", "state of the art", "novel", "first-ever", "best-in-class",
+        "game-changing", "cutting-edge", "seamless", "effortless", "powerful", "robust", "breakthrough"]
+YEAR = re.compile(r"(?:19|20)\d\d")
+EM_DASH = re.compile(r"—|---|(?<=\s)--(?=\s)")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def body(text):
+    m = re.search(r"\\begin\{document\}(.*?)\\end\{document\}", text, re.DOTALL)
+    return m.group(1) if m else text
+
+
+def split(text):
+    """Returns (prose paragraphs, protected blocks), both in reading order."""
+    text = COMMENT.sub("", body(text))
+    # "$3.2\times$" or "$87\%$" is a number typeset in math mode, not a formula.
+    text = re.sub(r"(?<![\\$])\$\s*([\d.,]+\s*(?:\\times|\\%|x|%)?)\s*\$", r"\1", text)
+    blocks = [re.sub(r"\s+", " ", b.group(0)).strip() for b in BLOCK.finditer(text)]
+    text = BLOCK.sub(" \u27e6block\u27e7 ", text)
+    lines = []
+    for line in text.splitlines():
+        if re.match(r"\s*#{1,6}\s", line) or re.match(r"\s*\\(?:sub)*section\*?\{", line):
+            lines.append("")  # a heading ends a paragraph and carries no claim to compare
+            continue
+        item = re.match(r"\s*(?:\d+[.)]|[-*+])\s+(.*)", line)
+        if item:  # each list item is its own paragraph
+            lines += ["", item.group(1)]
+            continue
+        lines.append(line)
+    paras = [p.strip() for p in re.split(r"\n\s*\n", "\n".join(lines))]
+    return [p for p in paras if re.sub(r"\u27e6block\u27e7|\s", "", p)], blocks
+
+
+def normalize(text):
+    text = text.replace("\\%", "%").replace("~", " ").replace("\\,", " ").replace("\\ ", " ")
+    text = re.sub(r"\s*(?:\\times|×)", "x", text)
+    text = re.sub(r"\s+(?:per\s?cent|percent)\b", "%", text, flags=re.IGNORECASE)
+    text = re.sub(r"(\d)\s*(?:thousand)\b", r"\1k", text)
+    return text
+
+
+def numbers(text):
+    text = normalize(URL.sub(" ", NON_TEXT.sub(" ", text)))
+    text = POINTER.sub(" ", text)
+    text = NUMBER_WORD.sub(lambda m: str(NUMBER_WORDS.index(m.group(1).lower()) + 2), text)
+    out = []
+    for m in NUMBER.finditer(text):
+        n = m.group(0).replace(",", "").replace("−", "-").replace(" ", "")
+        if n.endswith("k") and re.fullmatch(r"[-+]?\d+(?:\.\d+)?k", n):
+            n = f"{float(n[:-1]) * 1000:g}"
+        out.append(n)
+    return out
+
+
+def cites(text):
+    keys = [k.strip() for group in CITE.findall(text) for k in group.split(",") if k.strip()]
+    return keys + PANDOC_CITE.findall(URL.sub(" ", text))
+
+
+def count(text, vocab):
+    low = re.sub(r"\bMay\s+\d", " ", text).lower()  # the month, not the hedge
+    return Counter({w: n for w in vocab
+                    if (n := len(re.findall(r"(?<![\w-])" + re.escape(w) + r"(?![\w-])", low)))})
+
+
+def sentences(text):
+    return len([s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\\])", text.strip()) if len(s.split()) > 2])
+
+
+def compare_seq(name, where, src, dft, failures):
+    if Counter(src) != Counter(dft):
+        lost, added = Counter(src) - Counter(dft), Counter(dft) - Counter(src)
+        parts = []
+        if lost:
+            parts.append("missing " + ", ".join(sorted(lost.elements())))
+        if added:
+            parts.append("added " + ", ".join(sorted(added.elements())))
+        failures.append(f"{where}: {name} {'; '.join(parts)}")
+    elif [x for x in src if not YEAR.fullmatch(x)] != [x for x in dft if not YEAR.fullmatch(x)]:
+        # Moving a date is phrasing; swapping two results between claims is not.
+        failures.append(f"{where}: {name} in a different order ({' '.join(src)} became {' '.join(dft)}); "
+                        "check each still belongs to its claim, then restore the source order")
+
+
+def main(argv):
+    if len(argv) != 3:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    source, draft = read(argv[1]), read(argv[2])
+    sp, sb = split(source)
+    dp, db = split(draft)
+    failures, warnings = [], []
+
+    if sb != db:
+        if len(sb) != len(db):
+            failures.append(f"math, table, figure and code blocks: source has {len(sb)}, draft has {len(db)}")
+        for i, (a, b) in enumerate(zip(sb, db), 1):
+            if a != b:
+                failures.append(f"block {i} changed: {a[:70]!r} became {b[:70]!r}")
+
+    em_src, em_dft = len(EM_DASH.findall(source)), len(EM_DASH.findall(draft))
+    if em_dft > em_src:
+        failures.append(f"em-dashes: source has {em_src}, draft has {em_dft}")
+    more_hype = count(draft, HYPE) - count(source, HYPE)
+    if more_hype:
+        failures.append(f"hype words added: {', '.join(sorted(more_hype.elements()))}")
+
+    if len(sp) != len(dp):
+        failures.append(f"paragraphs: source has {len(sp)}, draft has {len(dp)}; the brief asks for one per source "
+                        "paragraph, so the checks below compare the whole text")
+        pairs = [("whole text", "\n\n".join(sp), "\n\n".join(dp))]
+    else:
+        pairs = [(f"paragraph {i}", a, b) for i, (a, b) in enumerate(zip(sp, dp), 1)]
+
+    for where, a, b in pairs:
+        compare_seq("numbers", where, numbers(a), numbers(b), failures)
+        compare_seq("citations", where, cites(a), cites(b), failures)
+        compare_seq("references", where, REF.findall(a), REF.findall(b), failures)
+        compare_seq("links", where, URL.findall(a), URL.findall(b), failures)
+        for label, vocab in (("qualifiers and negations", QUALIFIERS), ("hedges", HEDGES)):
+            ca, cb = count(a, vocab), count(b, vocab)
+            if ca != cb:
+                changed = [f"'{w}' {ca[w]}→{cb[w]}" for w in sorted(set(ca) | set(cb)) if ca[w] != cb[w]]
+                failures.append(f"{where}: {label} changed: {', '.join(changed)}")
+        wa, wb = len(a.split()), len(b.split())
+        if sentences(b) < sentences(a):
+            warnings.append(f"{where}: {sentences(a)} sentences became {sentences(b)}; check none was dropped")
+        if wa and wb < 0.75 * wa:
+            warnings.append(f"{where}: {wa} words became {wb}; check nothing was cut")
+        if wa and wb > 1.5 * wa:
+            warnings.append(f"{where}: {wa} words became {wb}; check nothing was added")
+
+    for w in warnings:
+        print(f"  warn  {w}")
+    if failures:
+        print("fidelity-check: the draft changes what the source says")
+        for f in failures:
+            print(f"  - {f}")
+        return 1
+    print("fidelity-check: blocks, numbers, citations, references, links, qualifiers and hedges match in every "
+          "paragraph" + ("; read the warnings above" if warnings else "")
+          + ". Now read the two side by side for reworded claims.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

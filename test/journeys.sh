@@ -7,9 +7,10 @@ set -euo pipefail
 
 fail() { echo "FAIL: $*"; exit 1; }
 SRC=/src
-OPENAI_TEST=sk-cloudenv-test-invalid
-GEMINI_TEST=cloudenv-test-invalid
-XAI_TEST=xai-cloudenv-test-invalid
+# Fresh per run, so finding one on disk can only mean a harness or cloud-env wrote it.
+OPENAI_TEST="sk-test-$(cat /proc/sys/kernel/random/uuid)"
+GEMINI_TEST="test-$(cat /proc/sys/kernel/random/uuid)"
+XAI_TEST="xai-test-$(cat /proc/sys/kernel/random/uuid)"
 
 # The cloud image ships these; a bare ubuntu image does not.
 apt-get update -qq >/dev/null
@@ -52,7 +53,11 @@ export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY no_proxy=$NO_PROXY
 curl -fsS -o /dev/null https://example.com 2>/dev/null && fail "proxy lets a non-allowlisted host through"
 
 # --- stand-ins: the script's own host, and vendor APIs that record the key ---
-(cd $SRC && python3 -m http.server 8765 >/dev/null 2>&1 &)
+# The repo as codeload.github.com serves it: a tarball with one top folder.
+mkdir -p /tmp/srv /tmp/pkg/cloud-env-test
+tar -C $SRC --exclude=.git -cf - . | tar -C /tmp/pkg/cloud-env-test -xf -
+tar -C /tmp/pkg -czf /tmp/srv/cloud-env.tar.gz cloud-env-test
+(cd /tmp/srv && python3 -m http.server 8765 >/dev/null 2>&1 &)
 cat >/tmp/stub.py <<'PY'
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -65,15 +70,15 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 8899), H).serve_forever()
 PY
 python3 /tmp/stub.py >/tmp/stub.log 2>&1 &
-for _ in $(seq 50); do curl -fsS -o /dev/null localhost:8765/setup.sh && break; sleep 0.2; done
+for _ in $(seq 50); do curl -fsS -o /dev/null localhost:8765/cloud-env.tar.gz && break; sleep 0.2; done
 
 # A user who already has their own notes and codex settings.
 mkdir -p ~/.claude ~/.codex
 printf '# My own notes\n\nKeep answers short.\n' >~/.claude/CLAUDE.md
 printf '[tui]\nnotifications = true\n' >~/.codex/config.toml
 
-# The README's bootstrap line, with the script served from localhost.
-BOOTSTRAP='{ curl -fsSL http://localhost:8765/setup.sh -o /usr/local/bin/cloud-env && chmod +x /usr/local/bin/cloud-env && cloud-env install; } || echo "cloud-env: bootstrap failed, peer agents unavailable"'
+# The README's bootstrap line, with the archive served from localhost.
+BOOTSTRAP='{ rm -rf /opt/cloud-env && mkdir -p /opt/cloud-env && curl -fsSL http://localhost:8765/cloud-env.tar.gz | tar -xz --strip-components=1 -C /opt/cloud-env && /opt/cloud-env/setup.sh install; } || echo "cloud-env: bootstrap failed, peer agents unavailable"'
 
 echo "== J1 cold setup behind the allowlist, no keys in the environment"
 start=$(date +%s)
@@ -86,7 +91,11 @@ for b in codex agy grok; do
   "$b" --version >/dev/null 2>&1 || fail "$b --version failed"
 done
 grep -q "Keep answers short." ~/.claude/CLAUDE.md || fail "user's CLAUDE.md text lost"
-grep -q "cloud-env run agy -p" ~/.claude/CLAUDE.md || fail "CLAUDE.md lacks the generated agy call"
+grep -q "skills/peer-agents/SKILL.md" ~/.claude/CLAUDE.md || fail "CLAUDE.md does not point Claude at the skill"
+grep -q "never decides what we say" ~/.claude/CLAUDE.md || fail "CLAUDE.md lacks the rule that Grok only writes"
+cmp -s $SRC/skills/peer-agents/SKILL.md ~/.claude/skills/peer-agents/SKILL.md || fail "peer-agents skill not installed"
+test -x ~/.claude/skills/peer-agents/scripts/fidelity-check || fail "fidelity-check not executable"
+command -v cloud-env >/dev/null || fail "cloud-env not on PATH"
 grep -q "^notifications = true" ~/.codex/config.toml || fail "user's codex config lost"
 grep -q 'env_key = "OPENAI_API_KEY"' ~/.codex/config.toml || fail "codex not pointed at OPENAI_API_KEY"
 grep -q '"modelProvider": "gemini"' ~/.gemini/antigravity-cli/settings.json || fail "agy not set to the Gemini API key"
@@ -95,10 +104,12 @@ grep "denied" /tmp/tinyproxy.log | sed 's/^/proxy: /' || true
 echo "== J2 warm re-run changes nothing"
 CONFIGS=(~/.claude/CLAUDE.md ~/.codex/config.toml ~/.gemini/antigravity-cli/settings.json)
 mkdir -p /tmp/before && for c in "${CONFIGS[@]}"; do cp "$c" "/tmp/before/$(basename "$c")"; done
+cp -R ~/.claude/skills/peer-agents /tmp/before/skill
 cloud-env install 2>&1 | tee /tmp/warm.log
 for c in "${CONFIGS[@]}"; do
   diff -u "/tmp/before/$(basename "$c")" "$c" || fail "warm run changed $c"
 done
+diff -r /tmp/before/skill ~/.claude/skills/peer-agents || fail "warm run changed the skill"
 grep -Eq ": installing|wrote " /tmp/warm.log && fail "warm run installed or wrote something"
 
 echo "== J3 session: each harness sends its own key, and only its own"
@@ -138,7 +149,7 @@ echo "run: codex sees OPENAI_API_KEY only"
 
 cloud-env update >/dev/null 2>&1
 for k in "$OPENAI_TEST" "$GEMINI_TEST" "$XAI_TEST"; do
-  hits=$(grep -rlF "$k" ~/.claude ~/.codex ~/.gemini ~/.cache/cloud-env /usr/local/bin/cloud-env /etc 2>/dev/null || true)
+  hits=$(grep -rlF "$k" ~/.claude ~/.codex ~/.gemini ~/.cache/cloud-env /opt/cloud-env /etc 2>/dev/null || true)
   [[ -z "$hits" ]] || fail "a key was written to disk: $hits"
 done
 echo "disk: no key in cloud-env's files or the config it writes"
@@ -147,7 +158,14 @@ echo "== J4 a missing key is reported"
 env -u XAI_API_KEY cloud-env check | tee /tmp/nokey.log || true
 grep -q "XAI_API_KEY NOT SET" /tmp/nokey.log || fail "missing key not reported"
 
-echo "== J5 a blocked host leaves a working session and names the fix"
+echo "== J5 every command the peer-agents skill names exists in the installed CLIs"
+cd /tmp/work
+python3 $SRC/test/skill_commands.py $SRC/skills/peer-agents/references/harnesses.md || fail "a command in the skill's reference no longer exists"
+test -s ~/.grok/docs/user-guide/14-headless-mode.md || fail "grok no longer ships its headless docs"
+test -s ~/.grok/docs/user-guide/17-sessions.md || fail "grok no longer ships its sessions docs"
+echo "skill: every command it names is in the installed CLIs"
+
+echo "== J6 a blocked host leaves a working session and names the fix"
 rm -rf ~/.grok ~/.local/bin/grok ~/.local/bin/agent ~/.local/bin/agent-host ~/.local/bin/cursor-agent /usr/local/bin/grok
 mapfile -t WITHOUT_XAI < <(printf '%s\n' "${HARNESS_HOSTS[@]}" | grep -v 'x\.ai$')
 proxy_start "${DEFAULT_HOSTS[@]}" "${WITHOUT_XAI[@]}"
