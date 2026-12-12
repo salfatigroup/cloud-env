@@ -6,7 +6,8 @@
 # J2 a warm re-run changes no file
 # J3 each harness sends its own key and no other; no key reaches disk
 # J4 a missing key is reported
-# J5 a blocked host leaves setup exiting 0 and names the host to allow
+# J5 every command the peer-agents skill names exists in the installed CLIs
+# J6 a blocked host leaves setup exiting 0 and names the host to allow
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
