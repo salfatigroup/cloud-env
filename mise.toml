@@ -1,0 +1,6 @@
+# File tasks live under mise/tasks/ (hub convention), not the default mise-tasks/.
+[task_config]
+includes = ["mise/tasks"]
+
+[tools]
+shellcheck = "latest"

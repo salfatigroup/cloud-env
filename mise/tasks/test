@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run the five setup journeys in Ubuntu 24.04 behind an allowlist proxy (needs Docker)"
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+./test/e2e.sh

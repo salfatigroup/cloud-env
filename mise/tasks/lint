@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Shellcheck the setup script and the journey tests"
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+shellcheck setup.sh test/*.sh mise/tasks/*
