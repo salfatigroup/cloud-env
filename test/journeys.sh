@@ -106,9 +106,9 @@ grep -q "Keep answers short." ~/.claude/CLAUDE.md.bak-fixture || fail "user's ea
 grep -q "^# Core skill: alpha" ~/.codex/AGENTS.md || fail "Codex's AGENTS.md lacks the hub's core skills"
 [ "$(readlink ~/.agents/skills)" = /opt/skills-hub/skills ] || fail "Codex does not read the hub's skills"
 [ "$(readlink ~/.grok/rules/hub-core-alpha.md)" = /opt/skills-hub/skills/alpha/SKILL.md ] || fail "Grok does not load the hub's core skills"
-(cd /tmp && grok inspect --json 2>/dev/null) | grep -q '"gamma"' || fail "Grok does not list the hub skill gamma"
+grep -q '"gamma"' <<<"$(cd /tmp && grok inspect --json 2>/dev/null)" || fail "Grok does not list the hub skill gamma"
 [ -f ~/.config/opencode/core-skills/01-alpha.md ] || fail "opencode lacks the hub's core skills"
-cloud-env check | grep -q "^hub    ok" || fail "check does not report the hub as wired"
+grep -q "^hub    ok" <<<"$(cloud-env check)" || fail "check does not report the hub as wired"
 cmp -s $SRC/skills/peer-agents/SKILL.md ~/.claude/skills/peer-agents/SKILL.md || fail "peer-agents skill not installed"
 test -x ~/.claude/skills/peer-agents/scripts/fidelity-check || fail "fidelity-check not executable"
 command -v cloud-env >/dev/null || fail "cloud-env not on PATH"
@@ -200,7 +200,7 @@ if as2 cloud-env check >/dev/null 2>&1; then fail "check passed with no hub"; fi
 as2 cloud-env sync >/tmp/sync.log 2>&1 || { cat /tmp/sync.log; fail "sync failed with the hub reachable"; }
 [ "$(readlink "$H2/.claude/CLAUDE.md")" = /tmp/hub-nohub/CLAUDE.md ] || fail "sync did not give Claude Code the hub"
 grep -q "^# Core skill: alpha" "$H2/.codex/AGENTS.md" || fail "sync did not wire Codex"
-as2 cloud-env check | grep -q "^hub    ok" || fail "check does not see the hub after sync"
+grep -q "^hub    ok" <<<"$(as2 cloud-env check)" || fail "check does not see the hub after sync"
 echo "sync: wired the hub into every harness after setup could not"
 
 echo "== J6 a blocked host leaves a working session and names the fix"
