@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Run fidelity-check's cases, then the six setup journeys in Ubuntu 24.04 behind an allowlist proxy (needs Docker)"
+#MISE description="Run fidelity-check's cases, the link-harnesses check, then the seven setup journeys in Ubuntu 24.04 behind an allowlist proxy (needs Docker)"
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ./test/fidelity.sh
+docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" ubuntu:24.04 bash -c \
+  'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null 2>&1; cd /src && bash test/link-harnesses.sh test/hub-fixture'
 ./test/e2e.sh

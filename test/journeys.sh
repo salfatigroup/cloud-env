@@ -14,7 +14,7 @@ XAI_TEST="xai-test-$(cat /proc/sys/kernel/random/uuid)"
 
 # The cloud image ships these; a bare ubuntu image does not.
 apt-get update -qq >/dev/null
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates nodejs npm python3 zstd tinyproxy >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates nodejs npm python3 zstd tinyproxy git >/dev/null
 
 # --- allowlist proxy --------------------------------------------------------
 DEFAULT_HOSTS=(registry.npmjs.org "*.googleapis.com")
@@ -72,6 +72,13 @@ PY
 python3 /tmp/stub.py >/tmp/stub.log 2>&1 &
 for _ in $(seq 50); do curl -fsS -o /dev/null localhost:8765/cloud-env.tar.gz && break; sleep 0.2; done
 
+# A stand-in for the private skills-hub, served the way setup clones it: a git repository.
+mkdir -p /tmp/hub-src && cp -R $SRC/test/hub-fixture/. /tmp/hub-src/
+git -C /tmp/hub-src init -q -b main && git -C /tmp/hub-src add -A &&
+  git -C /tmp/hub-src -c user.email=t@example.com -c user.name=t commit -qm hub &&
+  git clone -q --bare /tmp/hub-src /tmp/hub.git
+export CLOUD_ENV_HUB_URL=file:///tmp/hub.git
+
 # A user who already has their own notes and codex settings.
 mkdir -p ~/.claude ~/.codex
 printf '# My own notes\n\nKeep answers short.\n' >~/.claude/CLAUDE.md
@@ -80,7 +87,7 @@ printf '[tui]\nnotifications = true\n' >~/.codex/config.toml
 # The README's bootstrap line, with the archive served from localhost.
 BOOTSTRAP='{ rm -rf /opt/cloud-env && mkdir -p /opt/cloud-env && curl -fsSL http://localhost:8765/cloud-env.tar.gz | tar -xz --strip-components=1 -C /opt/cloud-env && /opt/cloud-env/setup.sh install; } || echo "cloud-env: bootstrap failed, peer agents unavailable"'
 
-echo "== J1 cold setup behind the allowlist, no keys in the environment"
+echo "== J1 cold setup behind the allowlist, no keys: harnesses installed, skills-hub wired into each"
 start=$(date +%s)
 env -u OPENAI_API_KEY -u GEMINI_API_KEY -u XAI_API_KEY bash -c "$BOOTSTRAP" 2>&1 | tee /tmp/cold.log
 took=$(( $(date +%s) - start ))
@@ -90,24 +97,42 @@ for b in codex agy grok; do
   PATH=/usr/local/bin:/usr/bin:/bin command -v "$b" >/dev/null || fail "$b not on the system PATH"
   "$b" --version >/dev/null 2>&1 || fail "$b --version failed"
 done
-grep -q "Keep answers short." ~/.claude/CLAUDE.md || fail "user's CLAUDE.md text lost"
-grep -q "skills/peer-agents/SKILL.md" ~/.claude/CLAUDE.md || fail "CLAUDE.md does not point Claude at the skill"
-grep -q "never decides what we say" ~/.claude/CLAUDE.md || fail "CLAUDE.md lacks the rule that Grok only writes"
+# Claude Code: the hub's own CLAUDE.md and skills, the user's earlier file kept as a backup.
+[ "$(readlink ~/.claude/CLAUDE.md)" = /opt/skills-hub/CLAUDE.md ] || fail "Claude Code does not read the hub's CLAUDE.md"
+[ "$(readlink -f ~/.claude/skills)" = /opt/skills-hub/skills ] || fail "Claude Code does not read the hub's skills"
+grep -q "Keep answers short." ~/.claude/CLAUDE.md.bak-fixture || fail "user's earlier CLAUDE.md not kept"
+# agy, Codex, Grok and opencode: wired by link-harnesses from the same checkout.
+[ "$(readlink ~/.gemini/config/skills)" = /opt/skills-hub/skills ] || fail "agy does not read the hub's skills"
+grep -q "^# Core skill: alpha" ~/.codex/AGENTS.md || fail "Codex's AGENTS.md lacks the hub's core skills"
+[ "$(readlink ~/.agents/skills)" = /opt/skills-hub/skills ] || fail "Codex does not read the hub's skills"
+[ "$(readlink ~/.grok/rules/hub-core-alpha.md)" = /opt/skills-hub/skills/alpha/SKILL.md ] || fail "Grok does not load the hub's core skills"
+grep -q '"gamma"' <<<"$(cd /tmp && grok inspect --json 2>/dev/null)" || fail "Grok does not list the hub skill gamma"
+[ -f ~/.config/opencode/core-skills/01-alpha.md ] || fail "opencode lacks the hub's core skills"
+grep -q "^hub    ok" <<<"$(cloud-env check)" || fail "check does not report the hub as wired"
 cmp -s $SRC/skills/peer-agents/SKILL.md ~/.claude/skills/peer-agents/SKILL.md || fail "peer-agents skill not installed"
 test -x ~/.claude/skills/peer-agents/scripts/fidelity-check || fail "fidelity-check not executable"
 command -v cloud-env >/dev/null || fail "cloud-env not on PATH"
 grep -q "^notifications = true" ~/.codex/config.toml || fail "user's codex config lost"
 grep -q 'env_key = "OPENAI_API_KEY"' ~/.codex/config.toml || fail "codex not pointed at OPENAI_API_KEY"
+python3 -I - ~/.codex/config.toml <<'PY' || fail "codex config is not the TOML both cloud-env and link-harnesses meant"
+import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+assert c["model_provider"] == "openai-env" and c["project_doc_max_bytes"] == 65536, c
+assert c["model_providers"]["openai-env"]["env_key"] == "OPENAI_API_KEY", c
+assert c["tui"] == {"notifications": True}, c
+PY
 grep -q '"modelProvider": "gemini"' ~/.gemini/antigravity-cli/settings.json || fail "agy not set to the Gemini API key"
 grep "denied" /tmp/tinyproxy.log | sed 's/^/proxy: /' || true
 
 echo "== J2 warm re-run changes nothing"
-CONFIGS=(~/.claude/CLAUDE.md ~/.codex/config.toml ~/.gemini/antigravity-cli/settings.json)
-mkdir -p /tmp/before && for c in "${CONFIGS[@]}"; do cp "$c" "/tmp/before/$(basename "$c")"; done
+CONFIGS=(~/.claude/CLAUDE.md ~/.codex/config.toml ~/.codex/AGENTS.md ~/.gemini/antigravity-cli/settings.json ~/.gemini/config/AGENTS.md ~/.grok/config.toml)
+# Saved by full path: Codex and Grok both have a config.toml, Codex and agy an AGENTS.md.
+saved() { echo "/tmp/before/$(tr / _ <<<"$1")"; }
+mkdir -p /tmp/before && for c in "${CONFIGS[@]}"; do cp "$c" "$(saved "$c")"; done
 cp -R ~/.claude/skills/peer-agents /tmp/before/skill
 cloud-env install 2>&1 | tee /tmp/warm.log
 for c in "${CONFIGS[@]}"; do
-  diff -u "/tmp/before/$(basename "$c")" "$c" || fail "warm run changed $c"
+  diff -u "$(saved "$c")" "$c" || fail "warm run changed $c"
 done
 diff -r /tmp/before/skill ~/.claude/skills/peer-agents || fail "warm run changed the skill"
 grep -Eq ": installing|wrote " /tmp/warm.log && fail "warm run installed or wrote something"
@@ -164,6 +189,19 @@ python3 $SRC/test/skill_commands.py $SRC/skills/peer-agents/references/harnesses
 test -s ~/.grok/docs/user-guide/14-headless-mode.md || fail "grok no longer ships its headless docs"
 test -s ~/.grok/docs/user-guide/17-sessions.md || fail "grok no longer ships its sessions docs"
 echo "skill: every command it names is in the installed CLIs"
+
+echo "== J7 without the hub, setup still succeeds, and cloud-env sync wires it from a session"
+H2=/tmp/home-nohub; mkdir -p "$H2"
+as2() { HOME="$H2" CLOUD_ENV_HUB_DIR=/tmp/hub-nohub "$@"; }
+as2 env CLOUD_ENV_HUB_URL=file:///tmp/no-such-hub.git cloud-env install >/tmp/nohub.log 2>&1 || fail "install exited non-zero without the hub"
+grep -q "skills-hub: not reachable" /tmp/nohub.log || fail "install did not say the hub was unreachable"
+grep -q "run \`cloud-env sync\`" "$H2/.claude/CLAUDE.md" || fail "CLAUDE.md does not tell Claude to run cloud-env sync"
+if as2 cloud-env check >/dev/null 2>&1; then fail "check passed with no hub"; fi
+as2 cloud-env sync >/tmp/sync.log 2>&1 || { cat /tmp/sync.log; fail "sync failed with the hub reachable"; }
+[ "$(readlink "$H2/.claude/CLAUDE.md")" = /tmp/hub-nohub/CLAUDE.md ] || fail "sync did not give Claude Code the hub"
+grep -q "^# Core skill: alpha" "$H2/.codex/AGENTS.md" || fail "sync did not wire Codex"
+grep -q "^hub    ok" <<<"$(as2 cloud-env check)" || fail "check does not see the hub after sync"
+echo "sync: wired the hub into every harness after setup could not"
 
 echo "== J6 a blocked host leaves a working session and names the fix"
 rm -rf ~/.grok ~/.local/bin/grok ~/.local/bin/agent ~/.local/bin/agent-host ~/.local/bin/cursor-agent /usr/local/bin/grok
