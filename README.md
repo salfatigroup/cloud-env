@@ -10,6 +10,12 @@ Turns a Claude Code cloud session into a harness of harnesses: Claude can hand w
 
 Setup installs the binaries and writes config only. `~/.codex/config.toml` reads `OPENAI_API_KEY`, agy is set to the Gemini API key, the `peer-agents` skill goes to `~/.claude/skills/peer-agents`, and a short block in `~/.claude/CLAUDE.md` points Claude at it. Claude calls each peer through `cloud-env run <peer>`, which strips every other vendor's key from that peer's environment. No key is read or written to disk, because the setup script runs before Claude sets the environment's variables.
 
+## skills-hub in every harness
+
+Setup clones salfatigroup/skills-hub into `/opt/skills-hub`, runs the hub's own `install.sh` (Claude Code reads `~/.claude`), then `link-harnesses.sh all`, which wires the same checkout into agy, Codex, Grok and opencode: core skills, the operating discipline, rules and agents. Your laptop runs the same `link-harnesses.sh`, packaged by the dotfiles from a pinned cloud-env input.
+
+The hub is private and setup has no GitHub credentials, so when setup cannot clone it, it still finishes, and the session's `CLAUDE.md` tells Claude to run `cloud-env sync`, which clones through the session's GitHub proxy (attach salfatigroup/skills-hub to the session if asked) or a `GH_TOKEN` you set. `cloud-env check` shows a `hub` row: `ok` with the commit, or `missing`.
+
 ## The peer-agents skill
 
 `skills/peer-agents/` holds when to call which peer, the brief to give it, how to start, continue, fork and export each harness's sessions (`references/harnesses.md`), and the camera-ready flow: Claude writes the full text, math, tables and captions included, Grok rewrites the prose, and `scripts/fidelity-check` fails the draft if, in any paragraph, a number or its order, a citation, reference, link, qualifier, negation, hedge or block changed, or hype or em-dashes crept in. Claude's side-by-side read covers what no pattern sees. The skills hub links this folder into `~/.claude/skills`, so the same skill runs on a laptop.
@@ -69,4 +75,4 @@ mise run lint
 mise run test
 ```
 
-`mise run test` runs `fidelity-check`'s 23 cases, then six journeys in Ubuntu 24.04 on x86_64 under Docker, behind a proxy that allows only the default hosts and `cloud-env hosts`: a cold setup with no keys, a warm re-run that must change no file, a session in which each harness must send its own key and no other (with no key written to disk), a missing key, every command the skill names still existing in the installed CLIs, and a blocked host. CI runs both daily, because the vendors change their installers without notice.
+`mise run test` runs `fidelity-check`'s 23 cases, the `link-harnesses` check, then seven journeys in Ubuntu 24.04 on x86_64 under Docker, behind a proxy that allows only the default hosts and `cloud-env hosts`: a cold setup with no keys, a warm re-run that must change no file, a session in which each harness must send its own key and no other (with no key written to disk), a missing key, every command the skill names still existing in the installed CLIs, a blocked host, and a setup without the hub that `cloud-env sync` wires afterwards. J1 also asserts that every harness reads a stand-in hub. CI runs both daily, because the vendors change their installers without notice.

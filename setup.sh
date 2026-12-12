@@ -6,8 +6,10 @@
 # var, and installs the peer-agents skill that tells Claude when and how to
 # call them, with a short pointer to it in ~/.claude/CLAUDE.md.
 #
-#   cloud-env install        install missing harnesses, update stale ones (default)
+#   cloud-env install        install missing harnesses, update stale ones, and wire
+#                            skills-hub into every harness (default)
 #   cloud-env update         same as install; run it in a session to refresh now
+#   cloud-env sync           fetch or update skills-hub and wire it into every harness
 #   cloud-env run <peer> ..  run a peer with every other peer's key removed
 #   cloud-env check          report binaries and keys, exit 1 if any is broken
 #   cloud-env hosts          print the hosts to add to the environment's allowlist
@@ -15,8 +17,12 @@
 # Keys are never read or stored here: the setup script runs before Claude sets
 # the environment's variables, so every harness reads its key when it is called.
 #
+# skills-hub is private, so setup can wire it only when GitHub lets this machine
+# clone it; otherwise `cloud-env sync` does it from a session, through the GitHub proxy.
+#
 # Add a harness: one HARNESSES row, plus configure_<name> if its CLI needs a
-# config file to read its key from the env var.
+# config file to read its key from the env var, plus a link_<name> target in
+# link-harnesses.sh if it can't read Claude Code's layout itself.
 set -uo pipefail
 
 VERSION="2026.12.12"
@@ -32,6 +38,9 @@ HARNESSES=(
 )
 
 SELF="/usr/local/bin/cloud-env"
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+HUB_DIR="${CLOUD_ENV_HUB_DIR:-/opt/skills-hub}"
+HUB_URL="${CLOUD_ENV_HUB_URL:-https://github.com/salfatigroup/skills-hub.git}"
 BIN_DIR="/usr/local/bin"
 LOG_DIR="${HOME}/.cache/cloud-env"
 NET_TIMEOUT=240 # the platform caches the setup only if it ends within ~5 minutes
@@ -41,6 +50,13 @@ warn() { printf '[cloud-env] WARN %s\n' "$*"; }
 
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$LOG_DIR"
+
+# toml_set comes from link-harnesses.sh, which edits the same Codex and Grok configs.
+if [[ -f "$HERE/link-harnesses.sh" ]]; then
+  # shellcheck source=link-harnesses.sh
+  LINK_HARNESSES_LIBRARY=1 source "$HERE/link-harnesses.sh"
+  set +e # the library turns errexit on; cloud-env handles each failure itself
+fi
 
 row_fields() { # row -> name bin installer src update keyvar hosts
   IFS='|' read -r name bin installer src update keyvar hosts <<<"$1"
@@ -101,19 +117,21 @@ ensure_script() {
 configure_codex() {
   # codex exec reads only CODEX_API_KEY on its own; a provider with env_key
   # makes it read OPENAI_API_KEY at call time instead of a stored login.
-  local f="$HOME/.codex/config.toml" begin="# >>> cloud-env >>>" end="# <<< cloud-env <<<"
+  local f="$HOME/.codex/config.toml" current before
+  declare -F toml_set >/dev/null || { warn "codex: link-harnesses.sh missing, so its config is left alone"; return 1; }
   mkdir -p "$(dirname "$f")"; touch "$f"
-  if awk -v b="$begin" -v e="$end" '$0==b{s=1} !s && /^\[/{exit} !s && /^[[:space:]]*model_provider[[:space:]]*=/{f=1} $0==e{s=0} END{exit !f}' "$f"; then
-    warn "codex: $f already sets model_provider; leaving it, so codex needs CODEX_API_KEY or a login"
+  current=$(awk '/^[[:space:]]*\[/{exit} /^[[:space:]]*model_provider[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/, ""); print; exit}' "$f")
+  if [[ -n "$current" && "$current" != '"openai-env"' ]]; then
+    warn "codex: $f already sets model_provider = $current; leaving it, so codex needs CODEX_API_KEY or a login"
     return 0
   fi
-  write_block "$f" "$begin" "$end" 'model_provider = "openai-env"
-
-[model_providers.openai-env]
-name = "OpenAI (OPENAI_API_KEY)"
-base_url = "https://api.openai.com/v1"
-env_key = "OPENAI_API_KEY"
-wire_api = "responses"' top
+  before=$(cksum <"$f")
+  toml_set "$f" "" model_provider '"openai-env"'
+  toml_set "$f" model_providers.openai-env name '"OpenAI (OPENAI_API_KEY)"'
+  toml_set "$f" model_providers.openai-env base_url '"https://api.openai.com/v1"'
+  toml_set "$f" model_providers.openai-env env_key '"OPENAI_API_KEY"'
+  toml_set "$f" model_providers.openai-env wire_api '"responses"'
+  [[ "$(cksum <"$f")" == "$before" ]] || log "wrote $f"
 }
 
 configure_agy() {
@@ -154,6 +172,9 @@ write_block() { # file begin end body [top]
 
 write_claude_md() {
   local f="$HOME/.claude/CLAUDE.md" body
+  # Once skills-hub is installed, CLAUDE.md is the hub's own file, which already
+  # names peer-agents; writing into it would edit the hub's checkout.
+  [[ -L "$f" ]] && return 0
   mkdir -p "$(dirname "$f")"; touch "$f"
   body=$(cat <<'MD'
 ## Peer agents (installed by cloud-env)
@@ -162,9 +183,54 @@ Codex, Antigravity (agy, Gemini) and Grok Build are installed here. Before calli
 
 - Grok rewrites the language of prose and copy you wrote in full. It never decides what we say: claims, structure, numbers, sources and emphasis stay ours. `fidelity-check` catches a changed number, citation, qualifier or formula, and your side-by-side read catches the rest.
 - Call peers through `cloud-env run <peer>`, so each sees only its own key. `cloud-env check` shows what is installed and which keys are missing.
+- The skills hub (salfatigroup/skills-hub) is not installed yet, so no harness has its skills. Before other work, run `cloud-env sync`. If it cannot reach the repository, attach salfatigroup/skills-hub to this session with your repository tool, run `cloud-env sync` again, and tell the user if it still fails.
 MD
 )
   write_block "$f" "<!-- >>> cloud-env >>> -->" "<!-- <<< cloud-env <<< -->" "$body"
+}
+
+# --- skills-hub -----------------------------------------------------------------
+
+# Clones skills-hub, or updates the clone already there. Setup has no GitHub
+# credentials, so a first clone usually succeeds only in a session, where the
+# GitHub proxy (or a GH_TOKEN the user set) authorizes it.
+fetch_hub() {
+  local tmp repo=${HUB_URL#https://github.com/}
+  if [[ -d "$HUB_DIR/.git" ]]; then
+    GIT_TERMINAL_PROMPT=0 timeout 120 git -C "$HUB_DIR" pull -q --ff-only --recurse-submodules >/dev/null 2>&1 ||
+      warn "skills-hub: could not update $HUB_DIR, keeping the copy there"
+    return 0
+  fi
+  tmp=$(mktemp -d)
+  if GIT_TERMINAL_PROMPT=0 timeout 120 git clone -q --depth 1 --recurse-submodules --shallow-submodules "$HUB_URL" "$tmp/hub" >/dev/null 2>&1 ||
+     { [[ "$HUB_URL" == https://github.com/* ]] && command -v gh >/dev/null &&
+       GIT_TERMINAL_PROMPT=0 timeout 120 gh repo clone "${repo%.git}" "$tmp/hub" -- -q --depth 1 --recurse-submodules --shallow-submodules >/dev/null 2>&1; }; then
+    rm -rf "$HUB_DIR"; mkdir -p "$(dirname "$HUB_DIR")"; mv "$tmp/hub" "$HUB_DIR"; rm -rf "$tmp"
+    log "skills-hub: fetched into $HUB_DIR"
+    return 0
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+
+# The hub's own install.sh wires Claude Code (~/.claude); link-harnesses.sh
+# wires agy, Codex, Grok and opencode from the same checkout.
+install_hub() {
+  [[ -f "$HUB_DIR/CLAUDE.md" ]] || return 1
+  if [[ -f "$HUB_DIR/install.sh" ]]; then
+    bash "$HUB_DIR/install.sh" >"$LOG_DIR/hub-install.log" 2>&1 || warn "skills-hub: install.sh failed, see $LOG_DIR/hub-install.log"
+  fi
+  if SKILLS_HUB="$HUB_DIR" bash "$HERE/link-harnesses.sh" all >"$LOG_DIR/link-harnesses.log" 2>&1; then :; else
+    warn "skills-hub: link-harnesses failed for some harnesses, see $LOG_DIR/link-harnesses.log"
+  fi
+  grep -E '^(agy|codex|grok|opencode):' "$LOG_DIR/link-harnesses.log" | sed 's/^/[cloud-env] /'
+  log "skills-hub: Claude Code, agy, Codex, Grok and opencode read $HUB_DIR ($(git -C "$HUB_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+}
+
+wire_hub() { # quiet: when the hub can't be fetched, say so once and go on
+  if fetch_hub; then install_hub; return; fi
+  log "skills-hub: not reachable from here; in a session, run 'cloud-env sync'"
+  return 1
 }
 
 # The skill ships in this repo, so it always matches the harnesses installed.
@@ -216,11 +282,22 @@ cmd_install() {
       "configure_$name" || warn "$name: configure failed"
     fi
   done
+  wire_hub || true
   install_skill || true
   write_claude_md
   log "keys are read when a harness runs; 'cloud-env check' in a session shows them"
   cmd_check nokeys || true
   return 0 # a broken harness must never block the session from starting
+}
+
+cmd_sync() {
+  if ! fetch_hub; then
+    warn "skills-hub: could not clone $HUB_URL. Attach salfatigroup/skills-hub to this session, or set GH_TOKEN, then run 'cloud-env sync' again."
+    return 1
+  fi
+  install_hub
+  install_skill || true
+  write_claude_md
 }
 
 cmd_run() {
@@ -252,6 +329,12 @@ cmd_check() {
     fi
     printf '%-6s %-10s %-26s %s\n' "$name" "$status" "$(version_of "$bin" | cut -c1-26)" "$key"
   done
+  if [[ -f "$HUB_DIR/CLAUDE.md" && "$(readlink -f "$HOME/.claude/skills" 2>/dev/null)" == "$(readlink -f "$HUB_DIR/skills")" ]]; then
+    printf '%-6s %-10s %-26s %s\n' hub ok "$(git -C "$HUB_DIR" rev-parse --short HEAD 2>/dev/null)" "skills-hub in every harness"
+  else
+    printf '%-6s %-10s %-26s %s\n' hub missing "" "run 'cloud-env sync'"
+    failed=1
+  fi
   return "$failed"
 }
 
@@ -262,9 +345,10 @@ cmd_hosts() {
 
 case "${1:-install}" in
   install|update) cmd_install ;;
+  sync) cmd_sync ;;
   run) shift; cmd_run "$@" ;;
   check) cmd_check ;;
   hosts) cmd_hosts ;;
   version|--version) echo "cloud-env $VERSION" ;;
-  *) echo "usage: cloud-env [install|update|run <peer> ...|check|hosts|version]" >&2; exit 2 ;;
+  *) echo "usage: cloud-env [install|update|sync|run <peer> ...|check|hosts|version]" >&2; exit 2 ;;
 esac
