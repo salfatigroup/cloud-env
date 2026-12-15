@@ -6,8 +6,8 @@
 # var, and installs the peer-agents skill that tells Claude when and how to
 # call them, with a short pointer to it in ~/.claude/CLAUDE.md.
 #
-#   cloud-env install        install missing harnesses, update stale ones, and wire
-#                            skills-hub into every harness (default)
+#   cloud-env install        install missing system tools and harnesses, update stale
+#                            ones, and wire skills-hub into every harness (default)
 #   cloud-env update         same as install; run it in a session to refresh now
 #   cloud-env sync           fetch or update skills-hub and wire it into every harness
 #   cloud-env run <peer> ..  run a peer with every other peer's key removed
@@ -35,6 +35,12 @@ HARNESSES=(
   "codex|codex|npm|@openai/codex|-|OPENAI_API_KEY|api.openai.com"
   "agy|agy|script|https://antigravity.google/cli/install.sh|-|GEMINI_API_KEY|antigravity.google antigravity-cli-auto-updater-974169037036.us-central1.run.app"
   "grok|grok|script|https://x.ai/cli/unified/install.sh|grok update|XAI_API_KEY|x.ai *.x.ai"
+)
+
+# System tools sessions expect that the base image lacks: "binary|apt package".
+# ssh-keygen signs commits with SSH keys; repos whose checks sign test commits need it.
+SYSTEM_PACKAGES=(
+  "ssh-keygen|openssh-client"
 )
 
 SELF="/usr/local/bin/cloud-env"
@@ -110,6 +116,34 @@ ensure_script() {
   rm -f "$installer"
   healthy "$bin" || { warn "$name: $bin does not run after install"; return 1; }
   log "$name: installed $(version_of "$bin")"
+}
+
+# --- system packages ----------------------------------------------------------
+
+# Fresh containers ship with empty or stale apt lists, so a bare `apt-get install`
+# fails with "Unable to locate package"; refresh the lists once and retry.
+ensure_system_packages() {
+  local row bin pkg missing=()
+  for row in "${SYSTEM_PACKAGES[@]}"; do
+    IFS='|' read -r bin pkg <<<"$row"
+    command -v "$bin" >/dev/null || missing+=("$pkg")
+  done
+  (( ${#missing[@]} )) || { log "system packages: present"; return 0; }
+  command -v apt-get >/dev/null || { warn "system packages: no apt-get, install ${missing[*]} yourself"; return 1; }
+  [[ $(id -u) -eq 0 ]] || { warn "system packages: not root, install ${missing[*]} yourself"; return 1; }
+  local apt=(env DEBIAN_FRONTEND=noninteractive timeout "$NET_TIMEOUT" apt-get -y -q -o Dpkg::Use-Pty=0)
+  log "system packages: installing ${missing[*]}"
+  if ! "${apt[@]}" install --no-install-recommends "${missing[@]}" >"$LOG_DIR/apt.log" 2>&1; then
+    if ! "${apt[@]}" update >>"$LOG_DIR/apt.log" 2>&1 ||
+      ! "${apt[@]}" install --no-install-recommends "${missing[@]}" >>"$LOG_DIR/apt.log" 2>&1; then
+      warn "system packages: apt-get failed, see $LOG_DIR/apt.log"; return 1
+    fi
+  fi
+  for row in "${SYSTEM_PACKAGES[@]}"; do
+    IFS='|' read -r bin pkg <<<"$row"
+    command -v "$bin" >/dev/null || { warn "system packages: $bin still missing after install"; return 1; }
+  done
+  log "system packages: installed ${missing[*]}"
 }
 
 # --- configure_<name>: point each CLI at its key env var, no secrets on disk --
@@ -264,6 +298,7 @@ link_bin() {
 cmd_install() {
   log "cloud-env $VERSION: ensuring ${#HARNESSES[@]} harnesses"
   install_self
+  ensure_system_packages || true
   local pids=() names=() row name bin installer src update keyvar hosts i
   # Harnesses install in parallel to keep setup under the cache limit.
   for row in "${HARNESSES[@]}"; do

@@ -8,7 +8,7 @@ Turns a Claude Code cloud session into a harness of harnesses: Claude can hand w
 | Google Antigravity CLI | `agy` | `antigravity.google/cli/install.sh` | `GEMINI_API_KEY` | itself, on use |
 | xAI Grok Build (formerly Cursor) | `grok` | `x.ai/cli/unified/install.sh` | `XAI_API_KEY` | `grok update`, on each setup run |
 
-Setup installs the binaries and writes config only. `~/.codex/config.toml` reads `OPENAI_API_KEY`, agy is set to the Gemini API key, the `peer-agents` skill goes to `~/.claude/skills/peer-agents`, and a short block in `~/.claude/CLAUDE.md` points Claude at it. Claude calls each peer through `cloud-env run <peer>`, which strips every other vendor's key from that peer's environment. No key is read or written to disk, because the setup script runs before Claude sets the environment's variables.
+Setup installs the binaries, plus system tools the base image lacks (`SYSTEM_PACKAGES` in `setup.sh`, today `openssh-client` for `ssh-keygen`, refreshing apt's empty package lists first), and writes config only. `~/.codex/config.toml` reads `OPENAI_API_KEY`, agy is set to the Gemini API key, the `peer-agents` skill goes to `~/.claude/skills/peer-agents`, and a short block in `~/.claude/CLAUDE.md` points Claude at it. Claude calls each peer through `cloud-env run <peer>`, which strips every other vendor's key from that peer's environment. No key is read or written to disk, because the setup script runs before Claude sets the environment's variables.
 
 ## skills-hub in every harness
 

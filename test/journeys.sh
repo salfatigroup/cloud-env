@@ -15,9 +15,13 @@ XAI_TEST="xai-test-$(cat /proc/sys/kernel/random/uuid)"
 # The cloud image ships these; a bare ubuntu image does not.
 apt-get update -qq >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates nodejs npm python3 zstd tinyproxy git >/dev/null
+# The cloud image lacks ssh-keygen and ships empty apt lists; git's recommends pulled it in here.
+DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq openssh-client >/dev/null
+find /var/lib/apt/lists -maxdepth 1 -type f -delete
 
 # --- allowlist proxy --------------------------------------------------------
-DEFAULT_HOSTS=(registry.npmjs.org "*.googleapis.com")
+# Ubuntu mirrors stand in for the platform's "Allow package managers".
+DEFAULT_HOSTS=(registry.npmjs.org "*.googleapis.com" archive.ubuntu.com security.ubuntu.com)
 mapfile -t HARNESS_HOSTS < <(bash $SRC/setup.sh hosts)
 proxy_start() { # hosts...
   pkill tinyproxy 2>/dev/null || true; sleep 0.5
@@ -93,6 +97,7 @@ env -u OPENAI_API_KEY -u GEMINI_API_KEY -u XAI_API_KEY bash -c "$BOOTSTRAP" 2>&1
 took=$(( $(date +%s) - start ))
 echo "cold setup took ${took}s"
 (( took < 300 )) || fail "cold setup took ${took}s, over the 5 minute cache limit"
+command -v ssh-keygen >/dev/null || fail "ssh-keygen not installed from empty apt lists"
 for b in codex agy grok; do
   PATH=/usr/local/bin:/usr/bin:/bin command -v "$b" >/dev/null || fail "$b not on the system PATH"
   "$b" --version >/dev/null 2>&1 || fail "$b --version failed"
