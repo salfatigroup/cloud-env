@@ -8,6 +8,7 @@ set -euo pipefail
 fail() { echo "FAIL: $*"; exit 1; }
 SRC=/src
 # Fresh per run, so finding one on disk can only mean a harness or cloud-env wrote it.
+ANTHROPIC_TEST="sk-ant-test-$(cat /proc/sys/kernel/random/uuid)"
 OPENAI_TEST="sk-test-$(cat /proc/sys/kernel/random/uuid)"
 GEMINI_TEST="test-$(cat /proc/sys/kernel/random/uuid)"
 XAI_TEST="xai-test-$(cat /proc/sys/kernel/random/uuid)"
@@ -66,7 +67,7 @@ cat >/tmp/stub.py <<'PY'
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def _h(self):
-        print(self.command, self.path, self.headers.get("Authorization"), flush=True)
+        print(self.command, self.path, self.headers.get("Authorization"), self.headers.get("x-api-key"), flush=True)
         self.send_response(401); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(b'{"error":{"message":"Incorrect API key provided"}}')
     do_GET = do_POST = _h
@@ -93,12 +94,12 @@ BOOTSTRAP='{ rm -rf /opt/cloud-env && mkdir -p /opt/cloud-env && curl -fsSL http
 
 echo "== J1 cold setup behind the allowlist, no keys: harnesses installed, skills-hub wired into each"
 start=$(date +%s)
-env -u OPENAI_API_KEY -u GEMINI_API_KEY -u XAI_API_KEY bash -c "$BOOTSTRAP" 2>&1 | tee /tmp/cold.log
+env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u GEMINI_API_KEY -u XAI_API_KEY bash -c "$BOOTSTRAP" 2>&1 | tee /tmp/cold.log
 took=$(( $(date +%s) - start ))
 echo "cold setup took ${took}s"
 (( took < 300 )) || fail "cold setup took ${took}s, over the 5 minute cache limit"
 command -v ssh-keygen >/dev/null || fail "ssh-keygen not installed from empty apt lists"
-for b in codex agy grok; do
+for b in claude codex agy grok; do
   PATH=/usr/local/bin:/usr/bin:/bin command -v "$b" >/dev/null || fail "$b not on the system PATH"
   "$b" --version >/dev/null 2>&1 || fail "$b --version failed"
 done
@@ -143,10 +144,17 @@ diff -r /tmp/before/skill ~/.claude/skills/peer-agents || fail "warm run changed
 grep -Eq ": installing|wrote " /tmp/warm.log && fail "warm run installed or wrote something"
 
 echo "== J3 session: each harness sends its own key, and only its own"
-export OPENAI_API_KEY=$OPENAI_TEST GEMINI_API_KEY=$GEMINI_TEST XAI_API_KEY=$XAI_TEST
+export ANTHROPIC_API_KEY=$ANTHROPIC_TEST OPENAI_API_KEY=$OPENAI_TEST GEMINI_API_KEY=$GEMINI_TEST XAI_API_KEY=$XAI_TEST
 cloud-env check || fail "check failed with every key set"
 mkdir -p /tmp/work && cd /tmp/work
-stub_saw() { grep -q "Bearer $1" /tmp/stub.log; }
+stub_saw() { grep -qF "$1" /tmp/stub.log; }
+
+claude_run() { ANTHROPIC_BASE_URL=http://127.0.0.1:8899 timeout 60 cloud-env run claude -p "say hi" --output-format json >/tmp/claude.out 2>&1 || true; }
+: >/tmp/stub.log; claude_run
+stub_saw "$ANTHROPIC_TEST" || { tail -5 /tmp/claude.out; fail "claude did not send ANTHROPIC_API_KEY"; }
+: >/tmp/stub.log; env -u ANTHROPIC_API_KEY bash -c "$(declare -f claude_run); claude_run"
+stub_saw "$ANTHROPIC_TEST" && fail "claude sent a key it was not given"
+echo "claude: sends ANTHROPIC_API_KEY, and nothing without it"
 
 codex_run() { cloud-env run codex exec --yolo --skip-git-repo-check -c 'model_providers.openai-env.base_url="http://127.0.0.1:8899/v1"' "say hi" >/tmp/codex.out 2>&1 || true; }
 : >/tmp/stub.log; codex_run
@@ -174,11 +182,11 @@ echo "grok: sends XAI_API_KEY, and nothing without it"
 mkdir -p /tmp/shim && printf '#!/bin/sh\nenv\n' >/tmp/shim/codex && chmod +x /tmp/shim/codex
 PATH=/tmp/shim:$PATH cloud-env run codex >/tmp/peer-env.out
 grep -q "^OPENAI_API_KEY=" /tmp/peer-env.out || fail "codex lost its own key"
-grep -Eq "^(GEMINI|XAI)_API_KEY=" /tmp/peer-env.out && fail "codex can see another vendor's key"
+grep -Eq "^(ANTHROPIC|GEMINI|XAI)_API_KEY=" /tmp/peer-env.out && fail "codex can see another vendor's key"
 echo "run: codex sees OPENAI_API_KEY only"
 
 cloud-env update >/dev/null 2>&1
-for k in "$OPENAI_TEST" "$GEMINI_TEST" "$XAI_TEST"; do
+for k in "$ANTHROPIC_TEST" "$OPENAI_TEST" "$GEMINI_TEST" "$XAI_TEST"; do
   hits=$(grep -rlF "$k" ~/.claude ~/.codex ~/.gemini ~/.cache/cloud-env /opt/cloud-env /etc 2>/dev/null || true)
   [[ -z "$hits" ]] || fail "a key was written to disk: $hits"
 done
