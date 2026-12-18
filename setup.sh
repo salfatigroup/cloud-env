@@ -32,6 +32,7 @@ VERSION="2026.12.12"
 #   | update command (- = updates itself) | key env var | hosts beyond the default allowlist
 # How to call each one lives in skills/peer-agents/references/harnesses.md.
 HARNESSES=(
+  "claude|claude|npm|@anthropic-ai/claude-code|-|ANTHROPIC_API_KEY|api.anthropic.com"
   "codex|codex|npm|@openai/codex|-|OPENAI_API_KEY|api.openai.com"
   "agy|agy|script|https://antigravity.google/cli/install.sh|-|GEMINI_API_KEY|antigravity.google antigravity-cli-auto-updater-974169037036.us-central1.run.app"
   "grok|grok|script|https://x.ai/cli/unified/install.sh|grok update|XAI_API_KEY|x.ai *.x.ai"
@@ -83,6 +84,10 @@ ensure_npm() {
   local name=$1 bin=$2 pkg=$3 have want
   command -v npm >/dev/null || { warn "$name: npm not found"; return 1; }
   have=$(npm_version "$pkg")
+  # A platform-provided non-npm binary (such as Claude Code in Claude Cloud) stays untouched.
+  if [[ -z "$have" ]] && healthy "$bin"; then
+    log "$name: present ($(version_of "$bin")), keeping platform install"; return 0
+  fi
   # An unreachable registry must not break a working install.
   want=$(timeout 30 npm view "$pkg" version 2>/dev/null || true)
   if [[ -n "$have" ]] && healthy "$bin" && [[ -z "$want" || "$have" == "$want" ]]; then
