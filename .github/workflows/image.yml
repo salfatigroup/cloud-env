@@ -38,14 +38,23 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test image binaries and harnesses
+      - name: Smoke test image binaries, harnesses, and MCPs
         run: |
           docker run --rm ghcr.io/${{ github.repository }}:ci-test bash -lc '
             set -euo pipefail
-            for cmd in claude codex agy grok cloud-env gh uv infisical vastai elan node python3 git rg tmux; do
+            for cmd in claude codex agy grok cloud-env gh uv infisical vastai elan tavily-mcp arxiv-mcp-server node python3 git rg tmux; do
               command -v "$cmd" >/dev/null || { echo "MISSING: $cmd"; exit 1; }
-              echo "OK: $cmd -> $($cmd --version 2>&1 | head -n 1)"
+              echo "OK: $cmd -> $($cmd --version 2>&1 | head -n 1 || true)"
             done
+            echo "=== Verify MCP registration in all 4 harnesses ==="
+            for cfg in /root/.claude.json /root/.gemini/config/mcp_config.json /root/.codex/config.toml /root/.grok/config.toml; do
+              grep -q "tavily" "$cfg" || { echo "MISSING tavily in $cfg"; exit 1; }
+              grep -q "arxiv" "$cfg" || { echo "MISSING arxiv in $cfg"; exit 1; }
+              echo "MCP OK: $cfg"
+            done
+            codex mcp list | grep -q tavily && codex mcp list | grep -q arxiv && echo "CLI OK: codex mcp list"
+            agy mcp list | grep -q tavily && agy mcp list | grep -q arxiv && echo "CLI OK: agy mcp list"
+            grok mcp list | grep -q tavily && grok mcp list | grep -q arxiv && echo "CLI OK: grok mcp list"
           '
 
       - name: Push image to GHCR
