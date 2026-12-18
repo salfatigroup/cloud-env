@@ -51,9 +51,11 @@ RUN curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash && \
     apt-get install -y -qq --no-install-recommends infisical && \
     rm -rf /var/lib/apt/lists/*
 
-# uv (Python package & tool manager) + vastai CLI
+# uv (Python package & tool manager) + vastai CLI + core MCP servers (tavily, arxiv)
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
-RUN uv tool install vastai
+RUN uv tool install vastai && \
+    uv tool install arxiv-mcp-server && \
+    npm install -g --no-fund --no-audit --loglevel=error tavily-mcp
 
 # Lean 4 toolchain manager (elan — downloads exact toolchain per repo lean-toolchain on demand)
 RUN curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \

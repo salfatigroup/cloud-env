@@ -178,6 +178,51 @@ configure_agy() {
   json_set "$HOME/.gemini/antigravity-cli/settings.json" modelProvider '"gemini"'
 }
 
+# Wire core MCP servers (tavily, arxiv) into every harness without writing any keys to disk.
+# tavily-mcp reads TAVILY_API_KEY from the process environment; arxiv-mcp-server needs no key.
+json_mcp_set() { # file name json-entry
+  mkdir -p "$(dirname "$1")"; [[ -s "$1" ]] || echo '{}' >"$1"
+  node -e '
+    const fs=require("fs"),[f,n,v]=process.argv.slice(1),j=JSON.parse(fs.readFileSync(f,"utf8"));
+    j.mcpServers = j.mcpServers && typeof j.mcpServers === "object" ? j.mcpServers : {};
+    if (JSON.stringify(j.mcpServers[n])===v) process.exit(0);
+    j.mcpServers[n]=JSON.parse(v); fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n");
+    console.log("[cloud-env] wrote "+f);' "$1" "$2" "$3"
+}
+
+toml_mcp_set() { # file name cmd args-toml
+  local f=$1 name=$2 cmd=$3 args=$4 before
+  declare -F toml_set >/dev/null || return 0
+  mkdir -p "$(dirname "$f")"; touch "$f"
+  before=$(cksum <"$f")
+  toml_set "$f" "mcp_servers.$name" command "\"$cmd\""
+  toml_set "$f" "mcp_servers.$name" args "$args"
+  [[ "$(cksum <"$f")" == "$before" ]] || log "wrote $f"
+}
+
+configure_mcps() {
+  local tavily_cmd="npx" tavily_args='["-y","tavily-mcp"]'
+  local arxiv_cmd="uvx" arxiv_args='["arxiv-mcp-server"]'
+  if command -v tavily-mcp >/dev/null 2>&1; then
+    tavily_cmd="tavily-mcp"; tavily_args='[]'
+  fi
+  if command -v arxiv-mcp-server >/dev/null 2>&1; then
+    arxiv_cmd="arxiv-mcp-server"; arxiv_args='[]'
+  fi
+  local tavily_json arxiv_json
+  tavily_json="{\"command\":\"$tavily_cmd\",\"args\":$tavily_args}"
+  arxiv_json="{\"command\":\"$arxiv_cmd\",\"args\":$arxiv_args}"
+
+  json_mcp_set "$HOME/.claude.json" tavily "$tavily_json"
+  json_mcp_set "$HOME/.claude.json" arxiv "$arxiv_json"
+  json_mcp_set "$HOME/.gemini/config/mcp_config.json" tavily "$tavily_json"
+  json_mcp_set "$HOME/.gemini/config/mcp_config.json" arxiv "$arxiv_json"
+  toml_mcp_set "$HOME/.codex/config.toml" tavily "$tavily_cmd" "$tavily_args"
+  toml_mcp_set "$HOME/.codex/config.toml" arxiv "$arxiv_cmd" "$arxiv_args"
+  toml_mcp_set "$HOME/.grok/config.toml" tavily "$tavily_cmd" "$tavily_args"
+  toml_mcp_set "$HOME/.grok/config.toml" arxiv "$arxiv_cmd" "$arxiv_args"
+}
+
 # --- file helpers -------------------------------------------------------------
 
 json_set() { # file key json-value
@@ -323,6 +368,7 @@ cmd_install() {
     fi
   done
   wire_hub || true
+  configure_mcps || true
   install_skill || true
   write_claude_md
   log "keys are read when a harness runs; 'cloud-env check' in a session shows them"
@@ -336,6 +382,7 @@ cmd_sync() {
     return 1
   fi
   install_hub
+  configure_mcps || true
   install_skill || true
   write_claude_md
 }
